@@ -51,19 +51,23 @@ local sort_bookmarks = function(bookmarks, key1, key2, reverse)
 	return bookmarks
 end
 
-local save_to_file = function(mb_path, bookmarks)
-	local file = io.open(mb_path, "w")
-	if file == nil then
-		return
-	end
+local write_bookmarks = function(file, bookmarks)
 	local array = {}
 	for _, item in pairs(bookmarks) do
 		table.insert(array, item)
 	end
 	sort_bookmarks(array, "tag", "key", true)
 	for _, item in ipairs(array) do
-		file:write(string.format("%s\t%s\t%s\n", item.tag, item.path, item.key))
+		file:write(string.format("%s\t%s\t%s\n", item.tag, item.path, item.key or ""))
 	end
+end
+
+local save_to_file = function(mb_path, bookmarks)
+	local file = io.open(mb_path, "w")
+	if file == nil then
+		return
+	end
+	write_bookmarks(file, bookmarks)
 	file:close()
 end
 
@@ -89,9 +93,20 @@ local parse_line = function(line)
 	return nil
 end
 
-local fzf_find = function(cli, mb_path)
+local fzf_find = function(cli, mb_path, bookmarks, readonly)
+	local source = mb_path
+	local tmp_path = nil
+	if readonly then
+		tmp_path = os.tmpname()
+		local file = io.open(tmp_path, "w")
+		if file then
+			write_bookmarks(file, bookmarks)
+			file:close()
+		end
+		source = tmp_path
+	end
 	local permit = (ui.hide or ya.hide)()
-	local cmd = string.format('%s < "%s"', cli, mb_path)
+	local cmd = string.format('%s < "%s"', cli, source)
 	local handle = io.popen(cmd, "r")
 	local result = ""
 	if handle then
@@ -100,6 +115,9 @@ local fzf_find = function(cli, mb_path)
 		handle:close()
 	end
 	permit:drop()
+	if tmp_path then
+		os.remove(tmp_path)
+	end
 	local tag, path, key = parse_line(result or "")
 	if tag == nil then
 		return nil
@@ -334,6 +352,7 @@ return {
 			or (os.getenv("HOME") .. "/.config/yazi/bookmark")
 		state.cli = options.cli or "fzf"
 		state.jump_notify = options.jump_notify and true
+		state.readonly = options.readonly and true or false
 		-- init the keys
 		local keys = options.keys or "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 		state.keys = {}
@@ -346,12 +365,65 @@ return {
 
 		-- init the bookmarks
 		local bookmarks = {}
+		if state.readonly then
+			local msgs = {}
+			local seen_paths = {}
+			local seen_keys = {}
+			for idx, item in ipairs(options.bookmarks or {}) do
+				local tag, path, key = item.tag, item.path, item.key
+				local ok = true
+				if type(tag) ~= "string" or #tag == 0 then
+					table.insert(msgs, "#" .. idx .. ": missing tag")
+					ok = false
+				end
+				if type(path) ~= "string" or #path == 0 then
+					table.insert(msgs, "#" .. idx .. ": missing path")
+					ok = false
+				end
+				if key ~= nil and (type(key) ~= "string" or (key ~= "" and #key ~= 1)) then
+					table.insert(msgs, "#" .. idx .. ": invalid key '" .. tostring(key) .. "'")
+					ok = false
+				end
+				if ok then
+					if key and key ~= "" and seen_keys[key] then
+						table.insert(msgs, "#" .. idx .. ": duplicate key '" .. key .. "'")
+						ok = false
+					end
+					if seen_paths[path] then
+						table.insert(msgs, "#" .. idx .. ": duplicate path '" .. path .. "'")
+						ok = false
+					end
+				end
+				if ok then
+					if key and key ~= "" then
+						seen_keys[key] = true
+					end
+					seen_paths[path] = true
+					bookmarks[path] = { tag = tag, path = path, key = key or "" }
+					if key and key ~= "" and not state.key2rank[key] then
+						state.key2rank[key] = #state.keys + 1
+						state.keys[#state.keys + 1] = key
+					end
+				end
+			end
+			if #msgs > 0 then
+				ya.notify({
+					title = "Bookmarks",
+					content = "Invalid bookmarks in config: " .. table.concat(msgs, "; "),
+					timeout = 5,
+					level = "warn",
+				})
+			end
+			state.bookmarks = bookmarks
+			return
+		end
+
 		local option_paths = {}
 		for _, item in pairs(options.bookmarks or {}) do
-			bookmarks[item.path] = { tag = item.tag, path = item.path, key = item.key }
+			bookmarks[item.path] = { tag = item.tag, path = item.path, key = item.key or "" }
 			option_paths[item.path] = true
-			if not state.key2rank[item.key] then
-				state.key2rank[item.key] = #state.key2rank + 1
+			if item.key and item.key ~= "" and not state.key2rank[item.key] then
+				state.key2rank[item.key] = #state.keys + 1
 				state.keys[#state.keys + 1] = item.key
 			end
 		end
@@ -402,6 +474,24 @@ return {
 		if not action then
 			return
 		end
+		local readonly = get_state_attr("readonly")
+		if
+			readonly
+			and (action == "save"
+				or action == "rename_by_key"
+				or action == "rename_by_fzf"
+				or action == "delete_by_key"
+				or action == "delete_by_fzf"
+				or action == "delete_all")
+		then
+			ya.notify({
+				title = "Bookmarks",
+				content = "Bookmarks are read-only: edit them in your config",
+				timeout = 3,
+				level = "warn",
+			})
+			return
+		end
 		local mb_path, cli, bookmarks, jump_notify =
 			get_state_attr("path"), get_state_attr("cli"), get_state_attr("bookmarks"), get_state_attr("jump_notify")
 		if action == "save" then
@@ -409,17 +499,17 @@ return {
 		elseif action == "delete_by_key" then
 			action_delete(mb_path, bookmarks, which_find(bookmarks))
 		elseif action == "delete_by_fzf" then
-			action_delete(mb_path, bookmarks, fzf_find(cli, mb_path))
+			action_delete(mb_path, bookmarks, fzf_find(cli, mb_path, bookmarks, readonly))
 		elseif action == "delete_all" then
 			action_delete_all(mb_path)
 		elseif action == "jump_by_key" then
 			action_jump(bookmarks, which_find(bookmarks), jump_notify)
 		elseif action == "jump_by_fzf" then
-			action_jump(bookmarks, fzf_find(cli, mb_path), jump_notify)
+			action_jump(bookmarks, fzf_find(cli, mb_path, bookmarks, readonly), jump_notify)
 		elseif action == "rename_by_key" then
 			action_save(mb_path, bookmarks, which_find(bookmarks))
 		elseif action == "rename_by_fzf" then
-			action_save(mb_path, bookmarks, fzf_find(cli, mb_path))
+			action_save(mb_path, bookmarks, fzf_find(cli, mb_path, bookmarks, readonly))
 		end
 	end,
 }

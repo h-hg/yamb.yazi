@@ -111,3 +111,29 @@ with `expandtab` and `:retab`). Blank lines and lines whose first non-space
 character is `#` are ignored, and CRLF line endings are accepted. Note that
 comments are not preserved when the plugin writes the file itself (save, rename
 and delete actions).
+
+## Read-only bookmarks from config
+
+Keep bookmarks in a Lua file and load them directly, without the plugin ever
+reading or writing its own file:
+
+```lua
+local bookmarks = dofile(os.getenv("HOME") .. "/.dotfiles/yazi/bookmarks-linux.lua")
+require("yamb"):setup({ bookmarks = bookmarks, readonly = true, jump_notify = true, cli = "fzf" })
+```
+
+The bookmarks file returns a table:
+
+```lua
+return {
+  { tag = "spino", path = "/cifs/spino.bruc/", key = "s" },
+  { tag = "home", path = "/home/me/", key = "h" },
+}
+```
+
+When `readonly = true`:
+
+- Bookmarks come only from `options.bookmarks`; no file I/O is performed and `path` is ignored.
+- Invalid entries are skipped and reported with a warning.
+- Save, rename and delete actions are disabled.
+- Edit the config file and restart Yazi to apply changes.
