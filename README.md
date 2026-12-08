@@ -102,3 +102,44 @@ on = [ "u", "R" ]
 run = "plugin yamb -- rename_by_fzf"
 desc = "Rename bookmark by fzf"
 ```
+
+## Bookmarks file format
+
+Each bookmark is one line as `tag`, `path` and `key`, separated by TABs (a run
+of one or more TABs is accepted between fields). CRLF line endings are accepted.
+Blank lines and lines whose first non-space character is `#` are ignored. Lines
+that do not parse are reported when Yazi starts; while such lines exist the
+plugin never writes the file (neither at setup nor on save/rename/delete), so
+nothing is lost. Comments are dropped when the plugin itself saves a clean file.
+
+## Read-only bookmarks from config
+
+Keep bookmarks in a Lua file and load them directly. The plugin never reads or
+writes its own bookmark file in this mode:
+
+```lua
+local home = os.getenv("HOME") or os.getenv("USERPROFILE")
+local ok, bookmarks = pcall(dofile, home .. "/.config/yazi/bookmarks.lua")
+if not ok then
+  bookmarks = {}
+end
+require("yamb"):setup({ bookmarks = bookmarks, readonly = true, jump_notify = true, cli = "fzf" })
+```
+
+The bookmarks file returns a table:
+
+```lua
+return {
+  { tag = "docs", path = "/home/user/Documents/", key = "d" },
+  { tag = "src", path = "/home/user/src/", key = "s" },
+}
+```
+
+When `readonly = true`:
+
+- Bookmarks come only from `options.bookmarks`; the plugin never reads or writes the bookmark file.
+- fzf actions use a temporary file that is removed after use.
+- Invalid entries are skipped and reported with a warning.
+- Save, rename and delete actions are disabled.
+- Keys are one character (a number is accepted).
+- Edit the config file and restart Yazi to apply changes.
