@@ -105,20 +105,24 @@ desc = "Rename bookmark by fzf"
 
 ## Bookmarks file format
 
-Each bookmark is stored on its own line as `tag`, `path` and `key`. The fields
-may be separated by TABs or by whitespace (for example when the file was edited
-with `expandtab` and `:retab`). Blank lines and lines whose first non-space
-character is `#` are ignored, and CRLF line endings are accepted. Note that
-comments are not preserved when the plugin writes the file itself (save, rename
-and delete actions).
+Each bookmark is one line as `tag`, `path` and `key`, separated by TABs (a run
+of one or more TABs is accepted between fields). CRLF line endings are accepted.
+Blank lines and lines whose first non-space character is `#` are ignored. Lines
+that do not parse are reported when Yazi starts; while such lines exist the
+plugin never writes the file (neither at setup nor on save/rename/delete), so
+nothing is lost. Comments are dropped when the plugin itself saves a clean file.
 
 ## Read-only bookmarks from config
 
-Keep bookmarks in a Lua file and load them directly, without the plugin ever
-reading or writing its own file:
+Keep bookmarks in a Lua file and load them directly. The plugin never reads or
+writes its own bookmark file in this mode:
 
 ```lua
-local bookmarks = dofile(os.getenv("HOME") .. "/.dotfiles/yazi/bookmarks-linux.lua")
+local home = os.getenv("HOME") or os.getenv("USERPROFILE")
+local ok, bookmarks = pcall(dofile, home .. "/.config/yazi/bookmarks.lua")
+if not ok then
+  bookmarks = {}
+end
 require("yamb"):setup({ bookmarks = bookmarks, readonly = true, jump_notify = true, cli = "fzf" })
 ```
 
@@ -126,14 +130,16 @@ The bookmarks file returns a table:
 
 ```lua
 return {
-  { tag = "spino", path = "/cifs/spino.bruc/", key = "s" },
-  { tag = "home", path = "/home/me/", key = "h" },
+  { tag = "docs", path = "/home/user/Documents/", key = "d" },
+  { tag = "src", path = "/home/user/src/", key = "s" },
 }
 ```
 
 When `readonly = true`:
 
-- Bookmarks come only from `options.bookmarks`; no file I/O is performed and `path` is ignored.
+- Bookmarks come only from `options.bookmarks`; the plugin never reads or writes the bookmark file.
+- fzf actions use a temporary file that is removed after use.
 - Invalid entries are skipped and reported with a warning.
 - Save, rename and delete actions are disabled.
+- Keys are one character (a number is accepted).
 - Edit the config file and restart Yazi to apply changes.

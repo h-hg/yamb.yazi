@@ -80,43 +80,63 @@ local parse_line = function(line)
 		return nil
 	end
 	local tag, path, key = line:match("^(.-)\t+(.-)\t+(.*)$")
-	if tag then
-		tag = tag:gsub("^%s+", ""):gsub("%s+$", "")
-		key = key:gsub("^%s+", ""):gsub("%s+$", "")
-		path = path:gsub("%s+$", "")
-		return tag, path, key
+	if tag == nil then
+		return nil, nil, nil, true
 	end
-	tag, path, key = line:match("^%s*(%S+)%s+(.-)%s+(%S)%s*$")
-	if tag then
-		return tag, path, key
+	tag = tag:gsub("^%s+", ""):gsub("%s+$", "")
+	path = path:gsub("^%s+", ""):gsub("%s+$", "")
+	key = key:gsub("^%s+", ""):gsub("%s+$", "")
+	if #tag == 0 or #path == 0 then
+		return nil, nil, nil, true
 	end
-	return nil
+	return tag, path, key
 end
 
 local fzf_find = function(cli, mb_path, bookmarks, readonly)
 	local source = mb_path
 	local tmp_path = nil
 	if readonly then
-		tmp_path = os.tmpname()
-		local file = io.open(tmp_path, "w")
-		if file then
-			write_bookmarks(file, bookmarks)
-			file:close()
+		if ya.target_family() == "windows" then
+			tmp_path = (os.getenv("TEMP") or os.getenv("TMP") or ".")
+				.. "\\yamb-"
+				.. os.time()
+				.. "-"
+				.. math.random(1000000)
+				.. ".txt"
+		else
+			tmp_path = os.tmpname()
 		end
+		local file = io.open(tmp_path, "w")
+		if file == nil then
+			ya.notify({
+				title = "Bookmarks",
+				content = "Cannot create temp file for fzf",
+				timeout = 5,
+				level = "error",
+			})
+			return nil
+		end
+		write_bookmarks(file, bookmarks)
+		file:close()
 		source = tmp_path
 	end
-	local permit = (ui.hide or ya.hide)()
-	local cmd = string.format('%s < "%s"', cli, source)
-	local handle = io.popen(cmd, "r")
 	local result = ""
-	if handle then
-		-- strip
-		result = string.gsub(handle:read("*all") or "", "^%s*(.-)%s*$", "%1")
-		handle:close()
-	end
-	permit:drop()
+	local ok, err = pcall(function()
+		local permit = (ui.hide or ya.hide)()
+		local cmd = string.format('%s < "%s"', cli, source)
+		local handle = io.popen(cmd, "r")
+		if handle then
+			-- strip
+			result = string.gsub(handle:read("*all") or "", "^%s*(.-)%s*$", "%1")
+			handle:close()
+		end
+		permit:drop()
+	end)
 	if tmp_path then
 		os.remove(tmp_path)
+	end
+	if not ok then
+		error(err, 0)
 	end
 	local tag, path, key = parse_line(result or "")
 	if tag == nil then
@@ -353,6 +373,7 @@ return {
 		state.cli = options.cli or "fzf"
 		state.jump_notify = options.jump_notify and true
 		state.readonly = options.readonly and true or false
+		state.invalid_lines = {}
 		-- init the keys
 		local keys = options.keys or "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 		state.keys = {}
@@ -369,40 +390,51 @@ return {
 			local msgs = {}
 			local seen_paths = {}
 			local seen_keys = {}
-			for idx, item in ipairs(options.bookmarks or {}) do
-				local tag, path, key = item.tag, item.path, item.key
-				local ok = true
-				if type(tag) ~= "string" or #tag == 0 then
-					table.insert(msgs, "#" .. idx .. ": missing tag")
-					ok = false
-				end
-				if type(path) ~= "string" or #path == 0 then
-					table.insert(msgs, "#" .. idx .. ": missing path")
-					ok = false
-				end
-				if key ~= nil and (type(key) ~= "string" or (key ~= "" and #key ~= 1)) then
-					table.insert(msgs, "#" .. idx .. ": invalid key '" .. tostring(key) .. "'")
-					ok = false
-				end
-				if ok then
-					if key and key ~= "" and seen_keys[key] then
-						table.insert(msgs, "#" .. idx .. ": duplicate key '" .. key .. "'")
+			local items = options.bookmarks or {}
+			if type(items) == "table" and #items == 0 and next(items) ~= nil then
+				table.insert(msgs, "bookmarks must be a list: { { tag = ..., path = ..., key = ... }, ... }")
+			end
+			for idx, item in ipairs(items) do
+				if type(item) ~= "table" then
+					table.insert(msgs, "#" .. idx .. ": not a table")
+				else
+					local tag, path, key = item.tag, item.path, item.key
+					if type(key) == "number" then
+						key = tostring(key)
+					end
+					local ok = true
+					if type(tag) ~= "string" or #tag == 0 then
+						table.insert(msgs, "#" .. idx .. ": missing tag")
 						ok = false
 					end
-					if seen_paths[path] then
-						table.insert(msgs, "#" .. idx .. ": duplicate path '" .. path .. "'")
+					if type(path) ~= "string" or #path == 0 then
+						table.insert(msgs, "#" .. idx .. ": missing path")
 						ok = false
 					end
-				end
-				if ok then
-					if key and key ~= "" then
-						seen_keys[key] = true
+					if key ~= nil and (type(key) ~= "string" or (key ~= "" and utf8.len(key) ~= 1)) then
+						table.insert(msgs, "#" .. idx .. ": invalid key '" .. tostring(key) .. "'")
+						ok = false
 					end
-					seen_paths[path] = true
-					bookmarks[path] = { tag = tag, path = path, key = key or "" }
-					if key and key ~= "" and not state.key2rank[key] then
-						state.key2rank[key] = #state.keys + 1
-						state.keys[#state.keys + 1] = key
+					if ok then
+						if key and key ~= "" and seen_keys[key] then
+							table.insert(msgs, "#" .. idx .. ": duplicate key '" .. key .. "'")
+							ok = false
+						end
+						if seen_paths[path] then
+							table.insert(msgs, "#" .. idx .. ": duplicate path '" .. path .. "'")
+							ok = false
+						end
+					end
+					if ok then
+						if key and key ~= "" then
+							seen_keys[key] = true
+						end
+						seen_paths[path] = true
+						bookmarks[path] = { tag = tag, path = path, key = key or "" }
+						if key and key ~= "" and not state.key2rank[key] then
+							state.key2rank[key] = #state.keys + 1
+							state.keys[#state.keys + 1] = key
+						end
 					end
 				end
 			end
@@ -437,12 +469,12 @@ return {
 			local lineno = 0
 			for line in file:lines() do
 				lineno = lineno + 1
-				local tag, path, key = parse_line(line)
+				local tag, path, key, invalid = parse_line(line)
 				if tag ~= nil then
 					key = key or ""
 					bookmarks[path] = { tag = tag, path = path, key = key }
 					file_paths[path] = true
-				elseif not line:match("^%s*$") and not line:match("^%s*#") then
+				elseif invalid then
 					table.insert(invalid_lines, lineno)
 				end
 			end
@@ -462,11 +494,16 @@ return {
 		if #invalid_lines > 0 then
 			ya.notify({
 				title = "Bookmarks",
-				content = "Ignored invalid lines in " .. state.path .. ": " .. table.concat(invalid_lines, ", "),
+				content = "Ignored invalid lines in "
+					.. state.path
+					.. ": "
+					.. table.concat(invalid_lines, ", ")
+					.. ". The file will not be changed until these lines are fixed",
 				timeout = 5,
 				level = "warn",
 			})
 		end
+		state.invalid_lines = invalid_lines
 		state.bookmarks = bookmarks
 	end,
 	entry = function(self, jobs)
@@ -475,15 +512,13 @@ return {
 			return
 		end
 		local readonly = get_state_attr("readonly")
-		if
-			readonly
-			and (action == "save"
-				or action == "rename_by_key"
-				or action == "rename_by_fzf"
-				or action == "delete_by_key"
-				or action == "delete_by_fzf"
-				or action == "delete_all")
-		then
+		local write_action = action == "save"
+			or action == "rename_by_key"
+			or action == "rename_by_fzf"
+			or action == "delete_by_key"
+			or action == "delete_by_fzf"
+			or action == "delete_all"
+		if readonly and write_action then
 			ya.notify({
 				title = "Bookmarks",
 				content = "Bookmarks are read-only: edit them in your config",
@@ -491,6 +526,22 @@ return {
 				level = "warn",
 			})
 			return
+		end
+		if not readonly and write_action then
+			local invalid_lines = get_state_attr("invalid_lines")
+			if invalid_lines and #invalid_lines > 0 then
+				ya.notify({
+					title = "Bookmarks",
+					content = "Not saved: fix the invalid lines in "
+						.. get_state_attr("path")
+						.. " (lines: "
+						.. table.concat(invalid_lines, ", ")
+						.. ") and restart Yazi",
+					timeout = 5,
+					level = "warn",
+				})
+				return
+			end
 		end
 		local mb_path, cli, bookmarks, jump_notify =
 			get_state_attr("path"), get_state_attr("cli"), get_state_attr("bookmarks"), get_state_attr("jump_notify")
