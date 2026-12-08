@@ -67,6 +67,28 @@ local save_to_file = function(mb_path, bookmarks)
 	file:close()
 end
 
+local parse_line = function(line)
+	line = line:gsub("\r$", "")
+	if not line:match("%S") then
+		return nil
+	end
+	if line:match("^%s*#") then
+		return nil
+	end
+	local tag, path, key = line:match("^(.-)\t+(.-)\t+(.*)$")
+	if tag then
+		tag = tag:gsub("^%s+", ""):gsub("%s+$", "")
+		key = key:gsub("^%s+", ""):gsub("%s+$", "")
+		path = path:gsub("%s+$", "")
+		return tag, path, key
+	end
+	tag, path, key = line:match("^%s*(%S+)%s+(.-)%s+(%S)%s*$")
+	if tag then
+		return tag, path, key
+	end
+	return nil
+end
+
 local fzf_find = function(cli, mb_path)
 	local permit = (ui.hide or ya.hide)()
 	local cmd = string.format('%s < "%s"', cli, mb_path)
@@ -78,7 +100,10 @@ local fzf_find = function(cli, mb_path)
 		handle:close()
 	end
 	permit:drop()
-	local tag, path, key = string.match(result or "", "(.-)\t(.-)\t(.*)")
+	local tag, path, key = parse_line(result or "")
+	if tag == nil then
+		return nil
+	end
 	return path
 end
 
@@ -138,7 +163,7 @@ local action_jump = function(bookmarks, path, jump_notify)
 	if path == nil then
 		return
 	end
-	local tag = bookmarks[path].tag
+	local tag = bookmarks[path] and bookmarks[path].tag or path
 	if string.sub(path, -1) == path_sep then
 		ya.emit("cd", { path, raw = true })
 	else
@@ -258,7 +283,7 @@ local action_save = function(mb_path, bookmarks, path)
 end
 
 local action_delete = function(mb_path, bookmarks, path)
-	if path == nil then
+	if path == nil or bookmarks[path] == nil then
 		return
 	end
 	local tag = bookmarks[path].tag
@@ -321,27 +346,55 @@ return {
 
 		-- init the bookmarks
 		local bookmarks = {}
+		local option_paths = {}
 		for _, item in pairs(options.bookmarks or {}) do
 			bookmarks[item.path] = { tag = item.tag, path = item.path, key = item.key }
+			option_paths[item.path] = true
 			if not state.key2rank[item.key] then
 				state.key2rank[item.key] = #state.key2rank + 1
 				state.keys[#state.keys + 1] = item.key
 			end
 		end
 		-- load the config
+		local file_existed = false
+		local file_paths = {}
+		local invalid_lines = {}
 		local file = io.open(state.path, "r")
 		if file ~= nil then
+			file_existed = true
+			local lineno = 0
 			for line in file:lines() do
-				local tag, path, key = string.match(line, "(.-)\t(.-)\t(.*)")
-				if tag and path then
+				lineno = lineno + 1
+				local tag, path, key = parse_line(line)
+				if tag ~= nil then
 					key = key or ""
 					bookmarks[path] = { tag = tag, path = path, key = key }
+					file_paths[path] = true
+				elseif not line:match("^%s*$") and not line:match("^%s*#") then
+					table.insert(invalid_lines, lineno)
 				end
 			end
 			file:close()
 		end
-		-- create bookmarks file to enable fzf
-		save_to_file(state.path, bookmarks)
+		local has_new_option = false
+		for path in pairs(option_paths) do
+			if not file_paths[path] then
+				has_new_option = true
+				break
+			end
+		end
+		-- create bookmarks file to enable fzf, but never drop lines we cannot parse
+		if not file_existed or (has_new_option and #invalid_lines == 0) then
+			save_to_file(state.path, bookmarks)
+		end
+		if #invalid_lines > 0 then
+			ya.notify({
+				title = "Bookmarks",
+				content = "Ignored invalid lines in " .. state.path .. ": " .. table.concat(invalid_lines, ", "),
+				timeout = 5,
+				level = "warn",
+			})
+		end
 		state.bookmarks = bookmarks
 	end,
 	entry = function(self, jobs)

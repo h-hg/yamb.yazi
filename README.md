@@ -102,3 +102,12 @@ on = [ "u", "R" ]
 run = "plugin yamb -- rename_by_fzf"
 desc = "Rename bookmark by fzf"
 ```
+
+## Bookmarks file format
+
+Each bookmark is stored on its own line as `tag`, `path` and `key`. The fields
+may be separated by TABs or by whitespace (for example when the file was edited
+with `expandtab` and `:retab`). Blank lines and lines whose first non-space
+character is `#` are ignored, and CRLF line endings are accepted. Note that
+comments are not preserved when the plugin writes the file itself (save, rename
+and delete actions).
